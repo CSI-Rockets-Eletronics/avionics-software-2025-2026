@@ -38,6 +38,29 @@ class DevEregControl : public Device {
         // last loop iteration is never overridden by stale state.
         ParseCommand();
 
+        // RUN valve gating for STAGE_2 (RUN state comes from DevFsRelays)
+        bool run_open = transducers_->run_open;
+        if (run_open && !prev_run_open_) {
+            // RUN just opened: STAGE_1 -> STAGE_2 in 500ms
+            run_open_ms_ = millis();
+            stage2_timer_armed_ = true;
+        }
+        prev_run_open_ = run_open;
+
+        if (!run_open) {
+            stage2_timer_armed_ = false;
+            if (current_state_ == EREG_STAGE_2) {
+                Serial.println("EREG: RUN valve closed during STAGE_2 - closing e-reg");
+                SetState(EREG_CLOSED);
+            }
+        } else if (stage2_timer_armed_ &&
+                   millis() - run_open_ms_ >= kStage2DelayAfterRunOpenMs) {
+            stage2_timer_armed_ = false;
+            if (current_state_ == EREG_STAGE_1) {
+                SetState(EREG_STAGE_2);
+            }
+        }
+
         // If divergence was latched, stay CLOSED until an explicit command clears it
         if (divergence_latched_) {
             current_angle_ = 0.0f;
@@ -152,30 +175,34 @@ class DevEregControl : public Device {
    private:
     // ===== State Transition =====
 
-    // All state changes go through here to enforce CLOSED precedence.
+    // All state changes go through here.
     // EREG_CLOSED can always be entered from any state.
-    // EREG_STAGE_1 / EREG_STAGE_2 can only be entered if not currently CLOSED
-    // by an active hold -- but per requirements, any explicit command is honored;
-    // CLOSED simply overrides everything when commanded.
+    // EREG_STAGE_2 can only be entered while the RUN valve is open.
     void SetState(EregState new_state) {
         if (new_state == EREG_CLOSED) {
             // CLOSED takes absolute precedence -- unconditionally enter it
             current_state_ = EREG_CLOSED;
             closed_entry_ms_ = millis();
             Serial.println("EREG: CLOSED (overrides all other states)");
-        } else if (current_state_ == EREG_CLOSED && new_state != EREG_CLOSED) {
-            // Leaving CLOSED: only allowed when an explicit stage command arrives
-            current_state_ = new_state;
-            Serial.println(new_state == EREG_STAGE_1
-                ? "EREG: STAGE_1 (PID active, 0-22 deg)"
-                : "EREG: STAGE_2 (PID active, 0-90 deg)");
-        } else {
-            // Transitioning between STAGE_1 and STAGE_2: allowed freely
-            current_state_ = new_state;
-            Serial.println(new_state == EREG_STAGE_1
-                ? "EREG: STAGE_1 (PID active, 0-22 deg)"
-                : "EREG: STAGE_2 (PID active, 0-90 deg)");
+            return;
         }
+
+        if (new_state == EREG_STAGE_2) {
+            if (!transducers_->run_open) {
+                Serial.println("EREG: STAGE_2 refused - RUN valve not open");
+                return;
+            }
+            // Only on entry into STAGE_2 (not if already in STAGE_2):
+            // start PID from kStage2StartAngle
+            if (current_state_ != EREG_STAGE_2) {
+                SeedStage2StartAngle();
+            }
+        }
+
+        current_state_ = new_state;
+        Serial.println(new_state == EREG_STAGE_1
+            ? "EREG: STAGE_1 (PID active, 0-22 deg)"
+            : "EREG: STAGE_2 (PID active, 0-90 deg)");
     }
 
     void ParseCommand() {
@@ -200,15 +227,8 @@ class DevEregControl : public Device {
                 Serial.println("EREG: ENGINE_PRIME command received - entering STAGE_1");
                 break;
             case FsCommand::STATE_FIRE:
-                // FIRE: Transition to EREG_STAGE_2
-                divergence_latched_ = false;
-                // Only on entry into STAGE_2 (not if already in STAGE_2):
-                // start PID from kStage2StartAngle
-                if (current_state_ != EREG_STAGE_2) {
-                    SeedStage2StartAngle();
-                }
-                SetState(EREG_STAGE_2);
-                Serial.println("EREG: FIRE command received - entering STAGE_2");
+                // FIRE does not change EREG state: it stays in STAGE_1 and
+                // moves to STAGE_2 500ms after the RUN valve opens (see Loop)
                 break;
             case FsCommand::EREG_CLOSED:
                 divergence_latched_ = false;
@@ -223,12 +243,7 @@ class DevEregControl : public Device {
                 break;
             case FsCommand::EREG_STAGE_2:
                 divergence_latched_ = false;
-                // Only on entry into STAGE_2 (not if already in STAGE_2):
-                // start PID from kStage2StartAngle
-                if (current_state_ != EREG_STAGE_2) {
-                    SeedStage2StartAngle();
-                }
-                SetState(EREG_STAGE_2);
+                SetState(EREG_STAGE_2);  // refused unless RUN valve is open
                 // Bumpless transfer: seed error history to current error
                 // got rid of it since PID is continous, we don't reset from stage 1 to 2
                 //BumplessResetPID();
@@ -416,6 +431,9 @@ class DevEregControl : public Device {
     static constexpr float kStage2MaxAngle = 80.0f;  // degrees
     static constexpr float kStage2StartAngle = 25.0f;  // degrees -- PID start angle on entry to STAGE_2
 
+    // STAGE_1 -> STAGE_2 happens this long after the RUN valve opens
+    static constexpr unsigned long kStage2DelayAfterRunOpenMs = 500;
+
     // Safety limits
     static constexpr float kMaxSafePressurePsi = 500.0f; // Auto-close if ereg_lower exceeds this
 
@@ -473,7 +491,12 @@ class DevEregControl : public Device {
     // Timing
     unsigned long last_pid_ms_ = 0;
     unsigned long last_state_broadcast_ms_ = 0;
-    unsigned long closed_entry_ms_ = 0;  
+    unsigned long closed_entry_ms_ = 0;
+
+    // RUN valve tracking (for STAGE_2 gating)
+    bool prev_run_open_ = false;
+    bool stage2_timer_armed_ = false;
+    unsigned long run_open_ms_ = 0;
 
 
     // Backlash compensation

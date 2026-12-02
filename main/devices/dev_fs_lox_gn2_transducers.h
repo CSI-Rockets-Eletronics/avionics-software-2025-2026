@@ -28,6 +28,10 @@ class DevFsLoxGn2Transducers : public Device {
     I2CWire i2c3{3, 47, 21, 400000};  // Changed from bus 0 to bus 3, 400kHz
     I2CWire i2c4{4, 14, 13, 400000};  // Changed from bus 1 to bus 4, 400kHz
 
+    // Latest RUN valve state reported by DevFsRelays (via FsStatePacket).
+    // Read by DevEregControl: EREG STAGE_2 is only allowed while this is true.
+    volatile bool run_open = false;
+
     // Public transducers - accessed by DevEregControl for PID loop
     // ACTIVE: Only using one channel per ADC for continuous mode (maximum speed)
 
@@ -208,6 +212,7 @@ class DevFsLoxGn2Transducers : public Device {
                     // Serial.print(static_cast<int>(state_packet.state));
                     // Serial.print(", ms_since_boot: ");
                     // Serial.println(state_packet.ms_since_boot);
+                    run_open = state_packet.run;
                     SendToPi(state_packet);
                     break;
                 case 2:
