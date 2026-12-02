@@ -39,8 +39,8 @@ class DevFsLoxGn2Transducers : public Device {
         RATE_ADS1115_860SPS,
         GAIN_ONE,
         true,
-        50,
-        250,
+        50, 
+        375,
     };
     
 

@@ -84,5 +84,6 @@
     "typeinfo": "cpp"
   },
   "idf.currentSetup": "C:\\Users\\clegg\\esp\\v5.1.5\\esp-idf",
-  "idf.portWin": "COM4"
+  "idf.portWin": "COM4",
+  "idf.port": "COM4"
 }
